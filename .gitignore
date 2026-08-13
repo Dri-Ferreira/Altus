@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+
+# Turborepo
+.turbo/
+
+# Builds
+dist/
+build/
+coverage/
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# OS / Editors
+.DS_Store

@@ -12,4 +12,8 @@ export class Argon2PasswordHasher extends PasswordHasher {
       parallelism: 1,
     });
   }
+
+  verify(password: string, passwordHash: string): Promise<boolean> {
+    return argon2.verify(passwordHash, password);
+  }
 }

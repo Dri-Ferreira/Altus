@@ -19,6 +19,6 @@ import { Argon2PasswordHasher } from './infrastructure/security/argon2-password-
       useClass: Argon2PasswordHasher,
     },
   ],
-  exports: [RegisterUserService],
+  exports: [RegisterUserService, PasswordHasher],
 })
 export class UsersModule {}

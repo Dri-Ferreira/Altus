@@ -22,4 +22,20 @@ describe('Argon2PasswordHasher', () => {
 
     expect(firstHash).not.toBe(secondHash);
   });
+
+  it('verifica senha correta', async () => {
+    const password = '123456789012345';
+    const hash = await hasher.hash(password);
+
+    await expect(hasher.verify(password, hash)).resolves.toBe(true);
+  });
+
+  it('rejeita senha incorreta', async () => {
+    const password = '123456789012345';
+    const hash = await hasher.hash(password);
+
+    await expect(hasher.verify('different-password', hash)).resolves.toBe(
+      false,
+    );
+  });
 });

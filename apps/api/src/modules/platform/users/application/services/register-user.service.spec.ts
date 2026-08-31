@@ -16,6 +16,7 @@ describe('RegisterUserService', () => {
 
   const passwordHasher: PasswordHasher = {
     hash,
+    verify: jest.fn(),
   };
 
   const service = new RegisterUserService(userRepository, passwordHasher);

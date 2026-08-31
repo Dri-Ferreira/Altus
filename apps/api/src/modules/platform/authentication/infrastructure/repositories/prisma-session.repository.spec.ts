@@ -2,21 +2,6 @@ import type { PrismaService as PrismaServiceType } from '../../../../../infrastr
 import { Session } from '../../domain/entities/session.entity';
 import { PrismaSessionRepository } from './prisma-session.repository';
 
-type SessionCreateArgs = {
-  data: {
-    userId: string;
-    accessTokenHash: string;
-    accessExpiresAt: Date;
-    absoluteExpiresAt: Date;
-    refreshTokens: {
-      create: {
-        tokenHash: string;
-        expiresAt: Date;
-      };
-    };
-  };
-};
-
 jest.mock(
   '../../../../../infrastructure/database/prisma/prisma.service',
   () => ({
@@ -24,29 +9,148 @@ jest.mock(
   }),
 );
 
+type RefreshTokenUpdateManyArgs = {
+  where: {
+    id: string;
+    sessionId: string;
+    tokenHash: string;
+    consumedAt: null;
+    expiresAt: {
+      gt: Date;
+    };
+  };
+  data: {
+    consumedAt: Date;
+  };
+};
+
+type SessionCreateRefreshTokenArgs = {
+  data: {
+    sessionId: string;
+    tokenHash: string;
+    expiresAt: Date;
+  };
+};
+
+type TransactionClient = {
+  session: {
+    updateMany: jest.Mock;
+    findUnique: jest.Mock;
+  };
+  sessionRefreshToken: {
+    updateMany: jest.Mock;
+    findUnique: jest.Mock;
+    create: jest.Mock;
+  };
+};
+
 describe('PrismaSessionRepository', () => {
-  const create = jest.fn();
+  const sessionCreate = jest.fn();
+  const sessionFindUnique = jest.fn();
+  const sessionUpdateMany = jest.fn();
+  const refreshTokenFindUnique = jest.fn();
+  const refreshTokenUpdateMany = jest.fn();
+  const refreshTokenCreate = jest.fn();
+  const transaction = jest.fn();
+
+  const tx: TransactionClient = {
+    session: {
+      updateMany: sessionUpdateMany,
+      findUnique: sessionFindUnique,
+    },
+    sessionRefreshToken: {
+      updateMany: refreshTokenUpdateMany,
+      findUnique: refreshTokenFindUnique,
+      create: refreshTokenCreate,
+    },
+  };
 
   const prismaService = {
     session: {
-      create,
+      create: sessionCreate,
+      updateMany: sessionUpdateMany,
+      findUnique: sessionFindUnique,
     },
+    sessionRefreshToken: {
+      findUnique: refreshTokenFindUnique,
+      updateMany: refreshTokenUpdateMany,
+      create: refreshTokenCreate,
+    },
+    $transaction: transaction,
   } as unknown as PrismaServiceType;
 
   const repository = new PrismaSessionRepository(prismaService);
 
+  const createdAt = new Date('2026-08-31T12:00:00.000Z');
+  const updatedAt = new Date('2026-08-31T12:00:00.000Z');
+  const accessExpiresAt = new Date('2026-08-31T12:15:00.000Z');
+  const absoluteExpiresAt = new Date('2026-09-30T12:00:00.000Z');
+  const refreshExpiresAt = new Date('2026-09-07T12:00:00.000Z');
+
   beforeEach(() => {
-    create.mockReset();
+    sessionCreate.mockReset();
+    sessionFindUnique.mockReset();
+    sessionUpdateMany.mockReset();
+    refreshTokenFindUnique.mockReset();
+    refreshTokenUpdateMany.mockReset();
+    refreshTokenCreate.mockReset();
+    transaction.mockReset();
+    transaction.mockImplementation(
+      async (callback: (tx: TransactionClient) => Promise<unknown>) =>
+        callback(tx),
+    );
   });
 
-  it('usa nested write com Session + refreshTokens.create', async () => {
-    const createdAt = new Date('2026-08-31T12:00:00.000Z');
-    const updatedAt = new Date('2026-08-31T12:00:00.000Z');
-    const accessExpiresAt = new Date('2026-08-31T12:15:00.000Z');
-    const absoluteExpiresAt = new Date('2026-09-30T12:00:00.000Z');
-    const refreshExpiresAt = new Date('2026-09-07T12:00:00.000Z');
+  it('findRefreshSessionByTokenHash faz busca pelo hash', async () => {
+    refreshTokenFindUnique.mockResolvedValueOnce({
+      id: 'refresh-token-id',
+      tokenHash: 'refresh-token-hash',
+      expiresAt: refreshExpiresAt,
+      consumedAt: null,
+      session: {
+        id: 'session-id',
+        userId: 'user-id',
+        accessExpiresAt,
+        absoluteExpiresAt,
+        revokedAt: null,
+        createdAt,
+        updatedAt,
+        user: { isActive: true },
+      },
+    });
 
-    create.mockResolvedValueOnce({
+    await repository.findRefreshSessionByTokenHash('refresh-token-hash');
+
+    const call = refreshTokenFindUnique.mock.calls[0] as
+      [{ where: { tokenHash: string }; select: unknown }] | undefined;
+
+    expect(call?.[0].where.tokenHash).toBe('refresh-token-hash');
+    expect(call?.[0].select).toBeDefined();
+  });
+
+  it('mapeia Session corretamente', async () => {
+    refreshTokenFindUnique.mockResolvedValueOnce({
+      id: 'refresh-token-id',
+      tokenHash: 'refresh-token-hash',
+      expiresAt: refreshExpiresAt,
+      consumedAt: null,
+      session: {
+        id: 'session-id',
+        userId: 'user-id',
+        accessExpiresAt,
+        absoluteExpiresAt,
+        revokedAt: null,
+        createdAt,
+        updatedAt,
+        user: { isActive: true },
+      },
+    });
+
+    const result =
+      await repository.findRefreshSessionByTokenHash('refresh-token-hash');
+
+    expect(result?.session).toBeInstanceOf(Session);
+    expect(result?.session).toMatchObject({
       id: 'session-id',
       userId: 'user-id',
       accessExpiresAt,
@@ -55,92 +159,180 @@ describe('PrismaSessionRepository', () => {
       createdAt,
       updatedAt,
     });
+  });
 
-    const result = await repository.createWithRefreshToken({
-      userId: 'user-id',
-      accessTokenHash: 'access-token-hash',
-      accessExpiresAt,
-      absoluteExpiresAt,
-      refreshTokenHash: 'refresh-token-hash',
-      refreshExpiresAt,
-    });
-
-    expect(create).toHaveBeenCalledWith({
-      data: {
+  it('retorna userIsActive', async () => {
+    refreshTokenFindUnique.mockResolvedValueOnce({
+      id: 'refresh-token-id',
+      tokenHash: 'refresh-token-hash',
+      expiresAt: refreshExpiresAt,
+      consumedAt: null,
+      session: {
+        id: 'session-id',
         userId: 'user-id',
-        accessTokenHash: 'access-token-hash',
         accessExpiresAt,
         absoluteExpiresAt,
-        refreshTokens: {
-          create: {
-            tokenHash: 'refresh-token-hash',
-            expiresAt: refreshExpiresAt,
+        revokedAt: null,
+        createdAt,
+        updatedAt,
+        user: { isActive: false },
+      },
+    });
+
+    const result =
+      await repository.findRefreshSessionByTokenHash('refresh-token-hash');
+
+    expect(result?.userIsActive).toBe(false);
+  });
+
+  it('rotate usa $transaction', async () => {
+    refreshTokenUpdateMany.mockResolvedValueOnce({ count: 0 });
+    refreshTokenFindUnique.mockResolvedValueOnce(null);
+
+    await repository.rotateRefreshToken({
+      refreshTokenId: 'refresh-token-id',
+      sessionId: 'session-id',
+      presentedRefreshTokenHash: 'refresh-token-hash',
+      now: createdAt,
+      newAccessTokenHash: 'new-access-token-hash',
+      newAccessExpiresAt: accessExpiresAt,
+      newRefreshTokenHash: 'new-refresh-token-hash',
+      newRefreshExpiresAt: refreshExpiresAt,
+    });
+
+    expect(transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('updateMany do refresh exige consumedAt null', async () => {
+    refreshTokenUpdateMany.mockResolvedValueOnce({ count: 0 });
+    refreshTokenFindUnique.mockResolvedValueOnce(null);
+
+    await repository.rotateRefreshToken({
+      refreshTokenId: 'refresh-token-id',
+      sessionId: 'session-id',
+      presentedRefreshTokenHash: 'refresh-token-hash',
+      now: createdAt,
+      newAccessTokenHash: 'new-access-token-hash',
+      newAccessExpiresAt: accessExpiresAt,
+      newRefreshTokenHash: 'new-refresh-token-hash',
+      newRefreshExpiresAt: refreshExpiresAt,
+    });
+
+    const call = refreshTokenUpdateMany.mock.calls[0] as
+      [RefreshTokenUpdateManyArgs] | undefined;
+
+    expect(call?.[0].where.consumedAt).toBeNull();
+  });
+
+  it('updateMany verifica tokenHash apresentado', async () => {
+    refreshTokenUpdateMany.mockResolvedValueOnce({ count: 0 });
+    refreshTokenFindUnique.mockResolvedValueOnce(null);
+
+    await repository.rotateRefreshToken({
+      refreshTokenId: 'refresh-token-id',
+      sessionId: 'session-id',
+      presentedRefreshTokenHash: 'refresh-token-hash',
+      now: createdAt,
+      newAccessTokenHash: 'new-access-token-hash',
+      newAccessExpiresAt: accessExpiresAt,
+      newRefreshTokenHash: 'new-refresh-token-hash',
+      newRefreshExpiresAt: refreshExpiresAt,
+    });
+
+    const call = refreshTokenUpdateMany.mock.calls[0] as
+      [RefreshTokenUpdateManyArgs] | undefined;
+
+    expect(call?.[0].where.tokenHash).toBe('refresh-token-hash');
+  });
+
+  it('count 1 atualiza Session', async () => {
+    refreshTokenUpdateMany.mockResolvedValueOnce({ count: 1 });
+    sessionUpdateMany.mockResolvedValueOnce({ count: 1 });
+    refreshTokenCreate.mockResolvedValueOnce({});
+    sessionFindUnique.mockResolvedValueOnce({
+      id: 'session-id',
+      userId: 'user-id',
+      accessExpiresAt: new Date('2026-08-31T12:15:00.000Z'),
+      absoluteExpiresAt,
+      revokedAt: null,
+      createdAt,
+      updatedAt,
+    });
+
+    const result = await repository.rotateRefreshToken({
+      refreshTokenId: 'refresh-token-id',
+      sessionId: 'session-id',
+      presentedRefreshTokenHash: 'refresh-token-hash',
+      now: createdAt,
+      newAccessTokenHash: 'new-access-token-hash',
+      newAccessExpiresAt: accessExpiresAt,
+      newRefreshTokenHash: 'new-refresh-token-hash',
+      newRefreshExpiresAt: refreshExpiresAt,
+    });
+
+    expect(sessionUpdateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'session-id',
+        revokedAt: null,
+        absoluteExpiresAt: {
+          gt: createdAt,
+        },
+        user: {
+          is: {
+            isActive: true,
           },
         },
       },
+      data: {
+        accessTokenHash: 'new-access-token-hash',
+        accessExpiresAt,
+      },
     });
-    expect(result).toBeInstanceOf(Session);
+    expect(result).toMatchObject({ status: 'rotated' });
   });
 
-  it('access token plaintext não é enviado', async () => {
-    create.mockResolvedValueOnce({
+  it('count 1 cria novo SessionRefreshToken', async () => {
+    refreshTokenUpdateMany.mockResolvedValueOnce({ count: 1 });
+    sessionUpdateMany.mockResolvedValueOnce({ count: 1 });
+    refreshTokenCreate.mockResolvedValueOnce({});
+    sessionFindUnique.mockResolvedValueOnce({
       id: 'session-id',
       userId: 'user-id',
       accessExpiresAt: new Date('2026-08-31T12:15:00.000Z'),
-      absoluteExpiresAt: new Date('2026-09-30T12:00:00.000Z'),
+      absoluteExpiresAt,
       revokedAt: null,
-      createdAt: new Date('2026-08-31T12:00:00.000Z'),
-      updatedAt: new Date('2026-08-31T12:00:00.000Z'),
+      createdAt,
+      updatedAt,
     });
 
-    await repository.createWithRefreshToken({
-      userId: 'user-id',
-      accessTokenHash: 'access-token-hash',
-      accessExpiresAt: new Date('2026-08-31T12:15:00.000Z'),
-      absoluteExpiresAt: new Date('2026-09-30T12:00:00.000Z'),
-      refreshTokenHash: 'refresh-token-hash',
-      refreshExpiresAt: new Date('2026-09-07T12:00:00.000Z'),
+    await repository.rotateRefreshToken({
+      refreshTokenId: 'refresh-token-id',
+      sessionId: 'session-id',
+      presentedRefreshTokenHash: 'refresh-token-hash',
+      now: createdAt,
+      newAccessTokenHash: 'new-access-token-hash',
+      newAccessExpiresAt: accessExpiresAt,
+      newRefreshTokenHash: 'new-refresh-token-hash',
+      newRefreshExpiresAt: refreshExpiresAt,
     });
 
-    const call = create.mock.calls[0] as [SessionCreateArgs] | undefined;
-    const input = call?.[0];
+    const call = refreshTokenCreate.mock.calls[0] as
+      [SessionCreateRefreshTokenArgs] | undefined;
 
-    expect(input?.data).not.toHaveProperty('accessToken');
+    expect(call?.[0]).toEqual({
+      data: {
+        sessionId: 'session-id',
+        tokenHash: 'new-refresh-token-hash',
+        expiresAt: refreshExpiresAt,
+      },
+    });
   });
 
-  it('refresh token plaintext não é enviado', async () => {
-    create.mockResolvedValueOnce({
-      id: 'session-id',
-      userId: 'user-id',
-      accessExpiresAt: new Date('2026-08-31T12:15:00.000Z'),
-      absoluteExpiresAt: new Date('2026-09-30T12:00:00.000Z'),
-      revokedAt: null,
-      createdAt: new Date('2026-08-31T12:00:00.000Z'),
-      updatedAt: new Date('2026-08-31T12:00:00.000Z'),
-    });
-
-    await repository.createWithRefreshToken({
-      userId: 'user-id',
-      accessTokenHash: 'access-token-hash',
-      accessExpiresAt: new Date('2026-08-31T12:15:00.000Z'),
-      absoluteExpiresAt: new Date('2026-09-30T12:00:00.000Z'),
-      refreshTokenHash: 'refresh-token-hash',
-      refreshExpiresAt: new Date('2026-09-07T12:00:00.000Z'),
-    });
-
-    const call = create.mock.calls[0] as [SessionCreateArgs] | undefined;
-    const input = call?.[0];
-
-    expect(input?.data.refreshTokens.create).not.toHaveProperty('refreshToken');
-  });
-
-  it('retorno é mapeado para Session', async () => {
-    const createdAt = new Date('2026-08-31T12:00:00.000Z');
-    const updatedAt = new Date('2026-08-31T12:00:00.000Z');
-    const accessExpiresAt = new Date('2026-08-31T12:15:00.000Z');
-    const absoluteExpiresAt = new Date('2026-09-30T12:00:00.000Z');
-
-    create.mockResolvedValueOnce({
+  it('nested transaction retorna rotated', async () => {
+    refreshTokenUpdateMany.mockResolvedValueOnce({ count: 1 });
+    sessionUpdateMany.mockResolvedValueOnce({ count: 1 });
+    refreshTokenCreate.mockResolvedValueOnce({});
+    sessionFindUnique.mockResolvedValueOnce({
       id: 'session-id',
       userId: 'user-id',
       accessExpiresAt,
@@ -150,23 +342,197 @@ describe('PrismaSessionRepository', () => {
       updatedAt,
     });
 
-    const result = await repository.createWithRefreshToken({
-      userId: 'user-id',
-      accessTokenHash: 'access-token-hash',
-      accessExpiresAt,
-      absoluteExpiresAt,
-      refreshTokenHash: 'refresh-token-hash',
-      refreshExpiresAt: new Date('2026-09-07T12:00:00.000Z'),
+    const result = await repository.rotateRefreshToken({
+      refreshTokenId: 'refresh-token-id',
+      sessionId: 'session-id',
+      presentedRefreshTokenHash: 'refresh-token-hash',
+      now: createdAt,
+      newAccessTokenHash: 'new-access-token-hash',
+      newAccessExpiresAt: accessExpiresAt,
+      newRefreshTokenHash: 'new-refresh-token-hash',
+      newRefreshExpiresAt: refreshExpiresAt,
     });
 
-    expect(result).toMatchObject({
-      id: 'session-id',
-      userId: 'user-id',
-      accessExpiresAt,
-      absoluteExpiresAt,
-      revokedAt: null,
-      createdAt,
-      updatedAt,
+    expect(result.status).toBe('rotated');
+    expect(result).toHaveProperty('session');
+  });
+
+  it('count 0 + consumedAt preenchido revoga Session', async () => {
+    refreshTokenUpdateMany.mockResolvedValueOnce({ count: 0 });
+    refreshTokenFindUnique.mockResolvedValueOnce({
+      sessionId: 'session-id',
+      tokenHash: 'refresh-token-hash',
+      consumedAt: new Date('2026-08-31T12:01:00.000Z'),
+    });
+    sessionUpdateMany.mockResolvedValueOnce({ count: 1 });
+
+    const result = await repository.rotateRefreshToken({
+      refreshTokenId: 'refresh-token-id',
+      sessionId: 'session-id',
+      presentedRefreshTokenHash: 'refresh-token-hash',
+      now: createdAt,
+      newAccessTokenHash: 'new-access-token-hash',
+      newAccessExpiresAt: accessExpiresAt,
+      newRefreshTokenHash: 'new-refresh-token-hash',
+      newRefreshExpiresAt: refreshExpiresAt,
+    });
+
+    expect(sessionUpdateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'session-id',
+        revokedAt: null,
+      },
+      data: {
+        revokedAt: createdAt,
+      },
+    });
+    expect(result.status).toBe('reused');
+  });
+
+  it('esse caso retorna reused', async () => {
+    refreshTokenUpdateMany.mockResolvedValueOnce({ count: 0 });
+    refreshTokenFindUnique.mockResolvedValueOnce({
+      sessionId: 'session-id',
+      tokenHash: 'refresh-token-hash',
+      consumedAt: new Date('2026-08-31T12:01:00.000Z'),
+    });
+    sessionUpdateMany.mockResolvedValueOnce({ count: 1 });
+
+    const result = await repository.rotateRefreshToken({
+      refreshTokenId: 'refresh-token-id',
+      sessionId: 'session-id',
+      presentedRefreshTokenHash: 'refresh-token-hash',
+      now: createdAt,
+      newAccessTokenHash: 'new-access-token-hash',
+      newAccessExpiresAt: accessExpiresAt,
+      newRefreshTokenHash: 'new-refresh-token-hash',
+      newRefreshExpiresAt: refreshExpiresAt,
+    });
+
+    expect(result).toEqual({ status: 'reused' });
+  });
+
+  it('count 0 sem reuse retorna invalid', async () => {
+    refreshTokenUpdateMany.mockResolvedValueOnce({ count: 0 });
+    refreshTokenFindUnique.mockResolvedValueOnce({
+      sessionId: 'session-id',
+      tokenHash: 'refresh-token-hash',
+      consumedAt: null,
+    });
+
+    const result = await repository.rotateRefreshToken({
+      refreshTokenId: 'refresh-token-id',
+      sessionId: 'session-id',
+      presentedRefreshTokenHash: 'refresh-token-hash',
+      now: createdAt,
+      newAccessTokenHash: 'new-access-token-hash',
+      newAccessExpiresAt: accessExpiresAt,
+      newRefreshTokenHash: 'new-refresh-token-hash',
+      newRefreshExpiresAt: refreshExpiresAt,
+    });
+
+    expect(result).toEqual({ status: 'invalid' });
+  });
+
+  it('falha ao atualizar Session provoca rollback/invalid', async () => {
+    refreshTokenUpdateMany.mockResolvedValueOnce({ count: 1 });
+    sessionUpdateMany.mockResolvedValueOnce({ count: 0 });
+
+    const result = await repository.rotateRefreshToken({
+      refreshTokenId: 'refresh-token-id',
+      sessionId: 'session-id',
+      presentedRefreshTokenHash: 'refresh-token-hash',
+      now: createdAt,
+      newAccessTokenHash: 'new-access-token-hash',
+      newAccessExpiresAt: accessExpiresAt,
+      newRefreshTokenHash: 'new-refresh-token-hash',
+      newRefreshExpiresAt: refreshExpiresAt,
+    });
+
+    expect(result).toEqual({ status: 'invalid' });
+    expect(refreshTokenCreate).not.toHaveBeenCalled();
+  });
+
+  it('sessionId diferente retorna invalid sem revogar', async () => {
+    refreshTokenUpdateMany.mockResolvedValueOnce({ count: 0 });
+    refreshTokenFindUnique.mockResolvedValueOnce({
+      sessionId: 'other-session-id',
+      tokenHash: 'refresh-token-hash',
+      consumedAt: new Date('2026-08-31T12:01:00.000Z'),
+    });
+
+    const result = await repository.rotateRefreshToken({
+      refreshTokenId: 'refresh-token-id',
+      sessionId: 'session-id',
+      presentedRefreshTokenHash: 'refresh-token-hash',
+      now: createdAt,
+      newAccessTokenHash: 'new-access-token-hash',
+      newAccessExpiresAt: accessExpiresAt,
+      newRefreshTokenHash: 'new-refresh-token-hash',
+      newRefreshExpiresAt: refreshExpiresAt,
+    });
+
+    expect(result).toEqual({ status: 'invalid' });
+    expect(sessionUpdateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: {
+          revokedAt: createdAt,
+        },
+      }),
+    );
+  });
+
+  it('erro inesperado de $transaction não é convertido para invalid', async () => {
+    const unexpectedError = new Error('database failure');
+    transaction.mockRejectedValueOnce(unexpectedError);
+
+    await expect(
+      repository.rotateRefreshToken({
+        refreshTokenId: 'refresh-token-id',
+        sessionId: 'session-id',
+        presentedRefreshTokenHash: 'refresh-token-hash',
+        now: createdAt,
+        newAccessTokenHash: 'new-access-token-hash',
+        newAccessExpiresAt: accessExpiresAt,
+        newRefreshTokenHash: 'new-refresh-token-hash',
+        newRefreshExpiresAt: refreshExpiresAt,
+      }),
+    ).rejects.toBe(unexpectedError);
+  });
+
+  it('tokens plaintext nunca chegam às queries', async () => {
+    refreshTokenUpdateMany.mockResolvedValueOnce({ count: 0 });
+    refreshTokenFindUnique.mockResolvedValueOnce(null);
+
+    await repository.rotateRefreshToken({
+      refreshTokenId: 'refresh-token-id',
+      sessionId: 'session-id',
+      presentedRefreshTokenHash: 'hash-only',
+      now: createdAt,
+      newAccessTokenHash: 'new-access-token-hash',
+      newAccessExpiresAt: accessExpiresAt,
+      newRefreshTokenHash: 'new-refresh-token-hash',
+      newRefreshExpiresAt: refreshExpiresAt,
+    });
+
+    const call = refreshTokenUpdateMany.mock.calls[0] as
+      [RefreshTokenUpdateManyArgs] | undefined;
+
+    expect(call?.[0].where.tokenHash).toBe('hash-only');
+    expect(JSON.stringify(call?.[0])).not.toContain('plain');
+  });
+
+  it('revoke é idempotente através de revokedAt null', async () => {
+    await repository.revoke('session-id', createdAt);
+
+    expect(sessionUpdateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'session-id',
+        revokedAt: null,
+      },
+      data: {
+        revokedAt: createdAt,
+      },
     });
   });
 });

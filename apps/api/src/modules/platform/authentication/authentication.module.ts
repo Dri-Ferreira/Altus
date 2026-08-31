@@ -6,6 +6,7 @@ import { TokenGenerator } from './application/ports/token-generator';
 import { TokenHasher } from './application/ports/token-hasher';
 import { AuthenticateUserService } from './application/services/authenticate-user.service';
 import { CreateSessionService } from './application/services/create-session.service';
+import { RefreshSessionService } from './application/services/refresh-session.service';
 import { PrismaAuthenticationUserRepository } from './infrastructure/repositories/prisma-authentication-user.repository';
 import { PrismaSessionRepository } from './infrastructure/repositories/prisma-session.repository';
 import { CryptoTokenGenerator } from './infrastructure/security/crypto-token-generator';
@@ -17,6 +18,7 @@ import { SessionRepository } from './domain/repositories/session.repository';
   providers: [
     AuthenticateUserService,
     CreateSessionService,
+    RefreshSessionService,
     {
       provide: AuthenticationUserRepository,
       useClass: PrismaAuthenticationUserRepository,
@@ -34,6 +36,6 @@ import { SessionRepository } from './domain/repositories/session.repository';
       useClass: Sha256TokenHasher,
     },
   ],
-  exports: [AuthenticateUserService],
+  exports: [AuthenticateUserService, RefreshSessionService],
 })
 export class AuthenticationModule {}

@@ -19,5 +19,32 @@ services:
       timeout: 5s
       retries: 5
 
+  postgres-test:
+    image: postgres:17
+    container_name: altus-postgres-test
+    profiles:
+      - test
+    restart: "no"
+
+    env_file:
+      - .env
+
+    environment:
+      POSTGRES_USER: ${POSTGRES_TEST_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_TEST_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_TEST_DB}
+
+    ports:
+      - "127.0.0.1:55432:5432"
+
+    tmpfs:
+      - /var/lib/postgresql/data
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_TEST_USER -d $$POSTGRES_TEST_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
 volumes:
   altus_postgres_data:

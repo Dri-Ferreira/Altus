@@ -31,8 +31,10 @@ describe('RefreshSessionService', () => {
   const sessionRepository: SessionRepository = {
     createWithRefreshToken: jest.fn(),
     findRefreshSessionByTokenHash,
+    findAccessSessionByTokenHash: jest.fn(),
     rotateRefreshToken,
     revoke,
+    revokeAllForUser: jest.fn(),
   };
 
   const service = new RefreshSessionService(

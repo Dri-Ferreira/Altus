@@ -9,6 +9,11 @@ export interface RefreshSessionContext {
   userIsActive: boolean;
 }
 
+export interface AccessSessionContext {
+  session: Session;
+  userIsActive: boolean;
+}
+
 export interface RotateRefreshTokenInput {
   refreshTokenId: string;
   sessionId: string;
@@ -43,9 +48,15 @@ export abstract class SessionRepository {
     tokenHash: string,
   ): Promise<RefreshSessionContext | null>;
 
+  abstract findAccessSessionByTokenHash(
+    tokenHash: string,
+  ): Promise<AccessSessionContext | null>;
+
   abstract rotateRefreshToken(
     input: RotateRefreshTokenInput,
   ): Promise<RotateRefreshTokenResult>;
 
   abstract revoke(sessionId: string, revokedAt: Date): Promise<void>;
+
+  abstract revokeAllForUser(userId: string, revokedAt: Date): Promise<void>;
 }

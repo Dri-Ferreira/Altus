@@ -1,6 +1,11 @@
 import { PrismaService } from '../../../src/infrastructure/database/prisma/prisma.service';
+import { InvalidAccessTokenError } from '../../../src/modules/platform/authentication/application/errors/invalid-access-token.error';
+import { InvalidRefreshTokenError } from '../../../src/modules/platform/authentication/application/errors/invalid-refresh-token.error';
 import { CreateSessionService } from '../../../src/modules/platform/authentication/application/services/create-session.service';
+import { LogoutAllSessionsService } from '../../../src/modules/platform/authentication/application/services/logout-all-sessions.service';
+import { LogoutSessionService } from '../../../src/modules/platform/authentication/application/services/logout-session.service';
 import { RefreshSessionService } from '../../../src/modules/platform/authentication/application/services/refresh-session.service';
+import { ValidateAccessTokenService } from '../../../src/modules/platform/authentication/application/services/validate-access-token.service';
 import { PrismaSessionRepository } from '../../../src/modules/platform/authentication/infrastructure/repositories/prisma-session.repository';
 import { CryptoTokenGenerator } from '../../../src/modules/platform/authentication/infrastructure/security/crypto-token-generator';
 import { Sha256TokenHasher } from '../../../src/modules/platform/authentication/infrastructure/security/sha256-token-hasher';
@@ -16,6 +21,9 @@ describe('Authentication integration', () => {
   let sessionRepository: PrismaSessionRepository;
   let createSessionService: CreateSessionService;
   let refreshSessionService: RefreshSessionService;
+  let validateAccessTokenService: ValidateAccessTokenService;
+  let logoutSessionService: LogoutSessionService;
+  let logoutAllSessionsService: LogoutAllSessionsService;
 
   beforeAll(async () => {
     prismaService = createTestPrismaService();
@@ -32,6 +40,12 @@ describe('Authentication integration', () => {
       new CryptoTokenGenerator(),
       sessionRepository,
     );
+    validateAccessTokenService = new ValidateAccessTokenService(
+      new Sha256TokenHasher(),
+      sessionRepository,
+    );
+    logoutSessionService = new LogoutSessionService(sessionRepository);
+    logoutAllSessionsService = new LogoutAllSessionsService(sessionRepository);
   });
 
   beforeEach(async () => {
@@ -195,5 +209,121 @@ describe('Authentication integration', () => {
     expect(rejected).toHaveLength(1);
     expect(refreshTokens[0]?.consumedAt).not.toBeNull();
     expect(sessionAfter.revokedAt).not.toBeNull();
+  });
+
+  it('valida access token real criado por CreateSessionService', async () => {
+    const user = await prismaService.user.create({
+      data: {
+        email: 'access-real@example.com',
+        passwordHash: 'dummy-password-hash',
+      },
+    });
+
+    const created = await createSessionService.execute(user.id);
+
+    await expect(
+      validateAccessTokenService.execute(created.accessToken),
+    ).resolves.toEqual({
+      userId: user.id,
+      sessionId: created.session.id,
+    });
+  });
+
+  it('access antigo falha após refresh e access novo continua válido', async () => {
+    const user = await prismaService.user.create({
+      data: {
+        email: 'old-access-after-refresh@example.com',
+        passwordHash: 'dummy-password-hash',
+      },
+    });
+
+    const created = await createSessionService.execute(user.id);
+    const rotated = await refreshSessionService.execute(created.refreshToken);
+
+    await expect(
+      validateAccessTokenService.execute(created.accessToken),
+    ).rejects.toBeInstanceOf(InvalidAccessTokenError);
+    await expect(
+      validateAccessTokenService.execute(rotated.accessToken),
+    ).resolves.toEqual({
+      userId: user.id,
+      sessionId: created.session.id,
+    });
+  });
+
+  it('logout individual invalida access, refresh e marca Session revogada', async () => {
+    const user = await prismaService.user.create({
+      data: {
+        email: 'logout-session@example.com',
+        passwordHash: 'dummy-password-hash',
+      },
+    });
+
+    const created = await createSessionService.execute(user.id);
+
+    await logoutSessionService.execute(created.session.id);
+
+    await expect(
+      validateAccessTokenService.execute(created.accessToken),
+    ).rejects.toBeInstanceOf(InvalidAccessTokenError);
+    await expect(
+      refreshSessionService.execute(created.refreshToken),
+    ).rejects.toBeInstanceOf(InvalidRefreshTokenError);
+
+    const session = await prismaService.session.findUniqueOrThrow({
+      where: { id: created.session.id },
+    });
+
+    expect(session.revokedAt).not.toBeNull();
+  });
+
+  it('logout all revoga somente sessões do usuário informado', async () => {
+    const userA = await prismaService.user.create({
+      data: {
+        email: 'logout-all-a@example.com',
+        passwordHash: 'dummy-password-hash',
+      },
+    });
+    const userB = await prismaService.user.create({
+      data: {
+        email: 'logout-all-b@example.com',
+        passwordHash: 'dummy-password-hash',
+      },
+    });
+
+    const sessionA1 = await createSessionService.execute(userA.id);
+    const sessionA2 = await createSessionService.execute(userA.id);
+    const sessionB1 = await createSessionService.execute(userB.id);
+
+    await logoutAllSessionsService.execute(userA.id);
+
+    const [storedA1, storedA2, storedB1] = await Promise.all([
+      prismaService.session.findUniqueOrThrow({
+        where: { id: sessionA1.session.id },
+      }),
+      prismaService.session.findUniqueOrThrow({
+        where: { id: sessionA2.session.id },
+      }),
+      prismaService.session.findUniqueOrThrow({
+        where: { id: sessionB1.session.id },
+      }),
+    ]);
+
+    expect(storedA1.revokedAt).not.toBeNull();
+    expect(storedA2.revokedAt).not.toBeNull();
+    expect(storedB1.revokedAt).toBeNull();
+
+    await expect(
+      validateAccessTokenService.execute(sessionA1.accessToken),
+    ).rejects.toBeInstanceOf(InvalidAccessTokenError);
+    await expect(
+      validateAccessTokenService.execute(sessionA2.accessToken),
+    ).rejects.toBeInstanceOf(InvalidAccessTokenError);
+    await expect(
+      validateAccessTokenService.execute(sessionB1.accessToken),
+    ).resolves.toEqual({
+      userId: userB.id,
+      sessionId: sessionB1.session.id,
+    });
   });
 });

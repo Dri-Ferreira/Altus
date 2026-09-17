@@ -32,6 +32,24 @@ type SessionCreateRefreshTokenArgs = {
   };
 };
 
+type SessionFindAccessArgs = {
+  where: {
+    accessTokenHash: string;
+  };
+  select: unknown;
+};
+
+type SessionUpdateManyArgs = {
+  where: {
+    userId?: string;
+    id?: string;
+    revokedAt: null;
+  };
+  data: {
+    revokedAt: Date;
+  };
+};
+
 type TransactionClient = {
   session: {
     updateMany: jest.Mock;
@@ -181,6 +199,121 @@ describe('PrismaSessionRepository', () => {
 
     const result =
       await repository.findRefreshSessionByTokenHash('refresh-token-hash');
+
+    expect(result?.userIsActive).toBe(false);
+  });
+
+  it('findAccessSessionByTokenHash busca pelo accessTokenHash', async () => {
+    sessionFindUnique.mockResolvedValueOnce({
+      id: 'session-id',
+      userId: 'user-id',
+      accessExpiresAt,
+      absoluteExpiresAt,
+      revokedAt: null,
+      createdAt,
+      updatedAt,
+      user: { isActive: true },
+    });
+
+    await repository.findAccessSessionByTokenHash('access-token-hash');
+
+    const call = sessionFindUnique.mock.calls[0] as
+      [SessionFindAccessArgs] | undefined;
+
+    expect(call?.[0].where.accessTokenHash).toBe('access-token-hash');
+  });
+
+  it('findAccessSessionByTokenHash seleciona somente Session + user.isActive', async () => {
+    sessionFindUnique.mockResolvedValueOnce({
+      id: 'session-id',
+      userId: 'user-id',
+      accessExpiresAt,
+      absoluteExpiresAt,
+      revokedAt: null,
+      createdAt,
+      updatedAt,
+      user: { isActive: true },
+    });
+
+    await repository.findAccessSessionByTokenHash('access-token-hash');
+
+    const call = sessionFindUnique.mock.calls[0] as
+      [SessionFindAccessArgs] | undefined;
+
+    expect(call?.[0]).toEqual({
+      where: {
+        accessTokenHash: 'access-token-hash',
+      },
+      select: {
+        id: true,
+        userId: true,
+        accessExpiresAt: true,
+        absoluteExpiresAt: true,
+        revokedAt: true,
+        createdAt: true,
+        updatedAt: true,
+        user: {
+          select: {
+            isActive: true,
+          },
+        },
+      },
+    });
+    expect(JSON.stringify(call?.[0])).not.toContain('passwordHash');
+    expect(JSON.stringify(call?.[0])).not.toContain('memberships');
+    expect(JSON.stringify(call?.[0])).not.toContain('refreshTokens');
+  });
+
+  it('findAccessSessionByTokenHash mapeia Session corretamente', async () => {
+    sessionFindUnique.mockResolvedValueOnce({
+      id: 'session-id',
+      userId: 'user-id',
+      accessExpiresAt,
+      absoluteExpiresAt,
+      revokedAt: null,
+      createdAt,
+      updatedAt,
+      user: { isActive: true },
+    });
+
+    const result =
+      await repository.findAccessSessionByTokenHash('access-token-hash');
+
+    expect(result?.session).toBeInstanceOf(Session);
+    expect(result?.session).toMatchObject({
+      id: 'session-id',
+      userId: 'user-id',
+      accessExpiresAt,
+      absoluteExpiresAt,
+      revokedAt: null,
+      createdAt,
+      updatedAt,
+    });
+  });
+
+  it('findAccessSessionByTokenHash retorna null corretamente', async () => {
+    sessionFindUnique.mockResolvedValueOnce(null);
+
+    const result =
+      await repository.findAccessSessionByTokenHash('access-token-hash');
+
+    expect(result).toBeNull();
+  });
+
+  it('findAccessSessionByTokenHash retorna userIsActive corretamente', async () => {
+    sessionFindUnique.mockResolvedValueOnce({
+      id: 'session-id',
+      userId: 'user-id',
+      accessExpiresAt,
+      absoluteExpiresAt,
+      revokedAt: null,
+      createdAt,
+      updatedAt,
+      user: { isActive: false },
+    });
+
+    const result =
+      await repository.findAccessSessionByTokenHash('access-token-hash');
 
     expect(result?.userIsActive).toBe(false);
   });
@@ -534,5 +667,38 @@ describe('PrismaSessionRepository', () => {
         revokedAt: createdAt,
       },
     });
+  });
+
+  it('revokeAllForUser usa updateMany', async () => {
+    await repository.revokeAllForUser('user-id', createdAt);
+
+    expect(sessionUpdateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('revokeAllForUser filtra userId correto', async () => {
+    await repository.revokeAllForUser('user-id', createdAt);
+
+    const call = sessionUpdateMany.mock.calls[0] as
+      [SessionUpdateManyArgs] | undefined;
+
+    expect(call?.[0].where.userId).toBe('user-id');
+  });
+
+  it('revokeAllForUser filtra revokedAt null', async () => {
+    await repository.revokeAllForUser('user-id', createdAt);
+
+    const call = sessionUpdateMany.mock.calls[0] as
+      [SessionUpdateManyArgs] | undefined;
+
+    expect(call?.[0].where.revokedAt).toBeNull();
+  });
+
+  it('revokeAllForUser define revokedAt recebido', async () => {
+    await repository.revokeAllForUser('user-id', createdAt);
+
+    const call = sessionUpdateMany.mock.calls[0] as
+      [SessionUpdateManyArgs] | undefined;
+
+    expect(call?.[0].data.revokedAt).toBe(createdAt);
   });
 });

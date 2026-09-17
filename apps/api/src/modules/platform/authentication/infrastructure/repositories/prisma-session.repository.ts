@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../../../../infrastructure/database/prisma/prisma.service';
 import { Session } from '../../domain/entities/session.entity';
 import {
+  AccessSessionContext,
   CreateSessionWithRefreshTokenInput,
   RefreshSessionContext,
   RotateRefreshTokenInput,
@@ -102,6 +103,47 @@ export class PrismaSessionRepository extends SessionRepository {
         updatedAt: refreshToken.session.updatedAt,
       }),
       userIsActive: refreshToken.session.user.isActive,
+    };
+  }
+
+  async findAccessSessionByTokenHash(
+    tokenHash: string,
+  ): Promise<AccessSessionContext | null> {
+    const session = await this.prismaService.session.findUnique({
+      where: {
+        accessTokenHash: tokenHash,
+      },
+      select: {
+        id: true,
+        userId: true,
+        accessExpiresAt: true,
+        absoluteExpiresAt: true,
+        revokedAt: true,
+        createdAt: true,
+        updatedAt: true,
+        user: {
+          select: {
+            isActive: true,
+          },
+        },
+      },
+    });
+
+    if (session === null) {
+      return null;
+    }
+
+    return {
+      session: Session.fromPersistence({
+        id: session.id,
+        userId: session.userId,
+        accessExpiresAt: session.accessExpiresAt,
+        absoluteExpiresAt: session.absoluteExpiresAt,
+        revokedAt: session.revokedAt,
+        createdAt: session.createdAt,
+        updatedAt: session.updatedAt,
+      }),
+      userIsActive: session.user.isActive,
     };
   }
 
@@ -241,6 +283,18 @@ export class PrismaSessionRepository extends SessionRepository {
     await this.prismaService.session.updateMany({
       where: {
         id: sessionId,
+        revokedAt: null,
+      },
+      data: {
+        revokedAt,
+      },
+    });
+  }
+
+  async revokeAllForUser(userId: string, revokedAt: Date): Promise<void> {
+    await this.prismaService.session.updateMany({
+      where: {
+        userId,
         revokedAt: null,
       },
       data: {

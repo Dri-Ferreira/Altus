@@ -1,3 +1,4 @@
+import { PrismaClientKnownRequestError } from '@prisma/client/runtime/client';
 import { User } from '../../domain/entities/user.entity';
 import { UserEmailAlreadyExistsError } from '../../domain/errors/user-email-already-exists.error';
 import type { PrismaService as PrismaServiceType } from '../../../../../infrastructure/database/prisma/prisma.service';
@@ -64,29 +65,48 @@ describe('PrismaUserRepository', () => {
     });
   });
 
-  it('lança UserEmailAlreadyExistsError para P2002 no campo email', async () => {
-    create.mockRejectedValueOnce({
-      code: 'P2002',
-      meta: {
-        target: ['email'],
-      },
-    });
+  it.each([
+    { target: ['email'] },
+    { target: 'email' },
+    { target: ['"email"'] },
+    { target: '"email"' },
+    { driverAdapterError: { cause: { constraint: { fields: ['email'] } } } },
+    { driverAdapterError: { cause: { constraint: { fields: ['"email"'] } } } },
+    {
+      target: ['workspace_id'],
+      driverAdapterError: { cause: { constraint: { fields: ['email'] } } },
+    },
+  ])(
+    'lança UserEmailAlreadyExistsError para P2002 no campo email: %j',
+    async (meta) => {
+      create.mockRejectedValueOnce(
+        new PrismaClientKnownRequestError('Unique constraint violation', {
+          code: 'P2002',
+          clientVersion: '7.9.1',
+          meta,
+        }),
+      );
 
-    await expect(
-      repository.create({
-        email: 'user@example.com',
-        passwordHash: 'argon2id-hash',
-      }),
-    ).rejects.toBeInstanceOf(UserEmailAlreadyExistsError);
-  });
+      await expect(
+        repository.create({
+          email: 'user@example.com',
+          passwordHash: 'argon2id-hash',
+        }),
+      ).rejects.toBeInstanceOf(UserEmailAlreadyExistsError);
+    },
+  );
 
   it('não converte P2002 de outro campo em UserEmailAlreadyExistsError', async () => {
-    const error = {
-      code: 'P2002',
-      meta: {
-        target: ['workspace_id'],
+    const error = new PrismaClientKnownRequestError(
+      'Unique constraint violation',
+      {
+        code: 'P2002',
+        clientVersion: '7.9.1',
+        meta: {
+          target: ['workspace_id'],
+        },
       },
-    };
+    );
 
     create.mockRejectedValueOnce(error);
 
@@ -98,7 +118,115 @@ describe('PrismaUserRepository', () => {
     ).rejects.toBe(error);
   });
 
-  it('repassa erro que não seja P2002', async () => {
+  it.each([
+    undefined,
+    {},
+    {
+      driverAdapterError: {
+        cause: { constraint: { fields: ['workspace_id'] } },
+      },
+    },
+    {
+      driverAdapterError: { cause: { constraint: { fields: ['user_email'] } } },
+    },
+    { driverAdapterError: null },
+    { driverAdapterError: 'email' },
+    { driverAdapterError: { cause: null } },
+    { driverAdapterError: { cause: { constraint: null } } },
+    {
+      driverAdapterError: { cause: { constraint: { fields: [null, 1, {}] } } },
+    },
+    { target: { email: true } },
+    { target: 'users_email_key' },
+    { originalMessage: 'Unique constraint violation on email' },
+  ])('repassa P2002 sem evidência estruturada de email: %j', async (meta) => {
+    const error = new PrismaClientKnownRequestError(
+      'Unique constraint violation',
+      {
+        code: 'P2002',
+        clientVersion: '7.9.1',
+        meta,
+      },
+    );
+    create.mockRejectedValueOnce(error);
+
+    await expect(
+      repository.create({
+        email: 'user@example.com',
+        passwordHash: 'argon2id-hash',
+      }),
+    ).rejects.toBe(error);
+  });
+
+  it.each([
+    { fields: ['email', 'workspaceId'] },
+    { fields: ['workspaceId', 'email'] },
+    { fields: ['"email"', 'workspaceId'] },
+    { fields: [] },
+  ])(
+    'repassa P2002 para constraint não exclusiva de email: %j',
+    async ({ fields }) => {
+      for (const meta of [
+        { target: fields },
+        { driverAdapterError: { cause: { constraint: { fields } } } },
+      ]) {
+        const error = new PrismaClientKnownRequestError(
+          'Unique constraint violation',
+          {
+            code: 'P2002',
+            clientVersion: '7.9.1',
+            meta,
+          },
+        );
+        create.mockRejectedValueOnce(error);
+
+        await expect(
+          repository.create({
+            email: 'user@example.com',
+            passwordHash: 'argon2id-hash',
+          }),
+        ).rejects.toBe(error);
+      }
+    },
+  );
+
+  it('repassa outro código Prisma mesmo com campo email', async () => {
+    const error = new PrismaClientKnownRequestError(
+      'Unexpected database error',
+      {
+        code: 'P2003',
+        clientVersion: '7.9.1',
+        meta: {
+          target: ['email'],
+          driverAdapterError: { cause: { constraint: { fields: ['email'] } } },
+        },
+      },
+    );
+    create.mockRejectedValueOnce(error);
+
+    await expect(
+      repository.create({
+        email: 'user@example.com',
+        passwordHash: 'argon2id-hash',
+      }),
+    ).rejects.toBe(error);
+  });
+
+  it.each([null, 'unexpected', { code: 'P2002', meta: { target: ['email'] } }])(
+    'repassa erro que não seja PrismaClientKnownRequestError: %j',
+    async (error) => {
+      create.mockRejectedValueOnce(error);
+
+      await expect(
+        repository.create({
+          email: 'user@example.com',
+          passwordHash: 'argon2id-hash',
+        }),
+      ).rejects.toBe(error);
+    },
+  );
+
+  it('repassa erro desconhecido', async () => {
     const error = new Error('unexpected');
 
     create.mockRejectedValueOnce(error);

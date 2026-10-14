@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { PrismaClientKnownRequestError } from '@prisma/client/runtime/client';
 import { PrismaService } from '../../../../../infrastructure/database/prisma/prisma.service';
 import { User } from '../../domain/entities/user.entity';
 import { UserEmailAlreadyExistsError } from '../../domain/errors/user-email-already-exists.error';
@@ -7,25 +8,41 @@ import {
   UserRepository,
 } from '../../domain/repositories/user.repository';
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isEmailField(field: unknown): boolean {
+  return field === 'email' || field === '"email"';
+}
+
+function containsEmailField(fields: unknown): boolean {
+  return Array.isArray(fields)
+    ? fields.length === 1 && isEmailField(fields[0])
+    : isEmailField(fields);
+}
+
 function isUniqueEmailConstraintError(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) {
+  if (
+    !(error instanceof PrismaClientKnownRequestError) ||
+    error.code !== 'P2002' ||
+    !isRecord(error.meta)
+  ) {
     return false;
   }
 
-  const typedError = error as {
-    code?: unknown;
-    meta?: { target?: unknown };
-  };
+  if (containsEmailField(error.meta.target)) {
+    return true;
+  }
 
-  if (typedError.code !== 'P2002') {
+  const adapterError = error.meta.driverAdapterError;
+  if (!isRecord(adapterError) || !isRecord(adapterError.cause)) {
     return false;
   }
 
-  const target = typedError.meta?.target;
+  const constraint = adapterError.cause.constraint;
 
-  return (
-    (Array.isArray(target) && target.includes('email')) || target === 'email'
-  );
+  return isRecord(constraint) && containsEmailField(constraint.fields);
 }
 
 @Injectable()

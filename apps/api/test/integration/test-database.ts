@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../src/infrastructure/database/prisma/prisma.service';
 

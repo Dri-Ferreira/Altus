@@ -15,10 +15,14 @@ import { PrismaSessionRepository } from './infrastructure/repositories/prisma-se
 import { CryptoTokenGenerator } from './infrastructure/security/crypto-token-generator';
 import { Sha256TokenHasher } from './infrastructure/security/sha256-token-hasher';
 import { SessionRepository } from './domain/repositories/session.repository';
+import { AuthController } from './presentation/http/controllers/auth.controller';
+import { AccessTokenGuard } from './presentation/http/guards/access-token.guard';
 
 @Module({
   imports: [DatabaseModule, UsersModule],
+  controllers: [AuthController],
   providers: [
+    AccessTokenGuard,
     AuthenticateUserService,
     CreateSessionService,
     RefreshSessionService,

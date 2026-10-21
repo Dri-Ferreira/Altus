@@ -78,6 +78,10 @@ describe('Authentication HTTP integration', () => {
   beforeAll(async () => {
     prismaService = createTestPrismaService();
     await connectTestDatabase(prismaService);
+  });
+
+  beforeEach(async () => {
+    await cleanupTestDatabase(prismaService);
 
     const module = await Test.createTestingModule({
       imports: [
@@ -110,15 +114,14 @@ describe('Authentication HTTP integration', () => {
     await app.init();
   });
 
-  beforeEach(async () => {
-    await cleanupTestDatabase(prismaService);
+  afterEach(async () => {
+    if (app) await app.close();
   });
 
   afterAll(async () => {
     try {
       if (prismaService) await cleanupTestDatabase(prismaService);
     } finally {
-      if (app) await app.close();
       if (prismaService) await disconnectTestDatabase(prismaService);
     }
   });
@@ -142,6 +145,113 @@ describe('Authentication HTTP integration', () => {
       sessionId: created.session.id,
     });
     expect(response.headers).not.toHaveProperty('set-cookie');
+  });
+
+  it.each([
+    { route: 'login', limit: 5, ttlSeconds: 900, status: 401 },
+    { route: 'register', limit: 5, ttlSeconds: 900, status: 400 },
+    { route: 'refresh', limit: 30, ttlSeconds: 60, status: 401 },
+  ])(
+    '$route aplica o limite real e retorna 429 genérico',
+    async ({ route, limit, ttlSeconds, status }) => {
+      // Invalid registration is rejected by validation, without creating users.
+      const payload =
+        route === 'refresh'
+          ? {}
+          : {
+              email: 'limited@example.com',
+              password: route === 'register' ? 'short' : 'invalid passphrase',
+            };
+      for (let attempt = 0; attempt < limit; attempt++) {
+        const response = await request(app.getHttpServer())
+          .post(`${base}/${route}`)
+          .set('X-Altus-CSRF', '1')
+          .send(payload)
+          .expect(status);
+        expect(response.headers['x-ratelimit-limit']).toBe(String(limit));
+        expect(response.headers['x-ratelimit-remaining']).toBe(
+          String(limit - attempt - 1),
+        );
+        expect(Number(response.headers['x-ratelimit-reset'])).toBeGreaterThan(
+          0,
+        );
+        expect(
+          Number(response.headers['x-ratelimit-reset']),
+        ).toBeLessThanOrEqual(ttlSeconds);
+      }
+      const blocked = await request(app.getHttpServer())
+        .post(`${base}/${route}`)
+        .set('X-Altus-CSRF', '1')
+        .send(payload)
+        .expect(429);
+      expect(blocked.body).toStrictEqual({
+        statusCode: 429,
+        message: 'ThrottlerException: Too Many Requests',
+      });
+      expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(0);
+      expect(blocked.headers).not.toHaveProperty('set-cookie');
+      expect(await prismaService.user.count()).toBe(0);
+
+      // CSRF remains the first barrier even when the bucket is exhausted.
+      await request(app.getHttpServer())
+        .post(`${base}/${route}`)
+        .send(payload)
+        .expect(403);
+    },
+  );
+
+  it('isola emails no mesmo IP e não permite bypass via X-Forwarded-For', async () => {
+    const attempt = (email: string, forwardedIp = '192.0.2.1') =>
+      request(app.getHttpServer())
+        .post(`${base}/login`)
+        .set('X-Altus-CSRF', '1')
+        .set('X-Forwarded-For', forwardedIp)
+        .send({ email, password: 'invalid passphrase' });
+    for (let index = 0; index < 5; index++) {
+      await attempt('a@example.com').expect(401);
+    }
+    await attempt('A@example.com', '198.51.100.2').expect(429);
+    await attempt('b@example.com').expect(401);
+  });
+
+  it.each([
+    { route: 'register', limit: 5, status: 400 },
+    { route: 'refresh', limit: 30, status: 401 },
+  ])(
+    '$route compartilha bucket por IP entre emails diferentes',
+    async ({ route, limit, status }) => {
+      const attempt = (index: number) =>
+        request(app.getHttpServer())
+          .post(`${base}/${route}`)
+          .set('X-Altus-CSRF', '1')
+          .set('X-Forwarded-For', `192.0.2.${index + 1}`)
+          .send({ email: `a${index}@example.com`, password: 'short' });
+
+      for (let index = 0; index < limit; index++) {
+        const response = await attempt(index).expect(status);
+        expect(response.headers['x-ratelimit-remaining']).toBe(
+          String(limit - index - 1),
+        );
+      }
+      await attempt(limit).expect(429);
+      expect(await prismaService.user.count()).toBe(0);
+    },
+  );
+
+  it('me, logout e logout-all não recebem throttle', async () => {
+    for (let index = 0; index < 6; index++) {
+      const me = await request(app.getHttpServer())
+        .get(`${base}/me`)
+        .expect(401);
+      expect(me.headers).not.toHaveProperty('x-ratelimit-limit');
+      for (const route of ['logout', 'logout-all']) {
+        const response = await request(app.getHttpServer())
+          .post(`${base}/${route}`)
+          .set('X-Altus-CSRF', '1')
+          .expect(401);
+        expect(response.headers).not.toHaveProperty('x-ratelimit-limit');
+      }
+    }
   });
 
   it('GET /api/v1/auth/me sem cookie retorna 401 genérico', async () => {

@@ -13,6 +13,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
+import { minutes, Throttle } from '@nestjs/throttler';
 import { RegisterUserService } from '../../../../users/application/services/register-user.service';
 import { InvalidUserEmailError } from '../../../../users/domain/errors/invalid-user-email.error';
 import { InvalidUserPasswordError } from '../../../../users/domain/errors/invalid-user-password.error';
@@ -30,6 +31,8 @@ import { CurrentPrincipal } from '../decorators/current-principal.decorator';
 import { LoginDto } from '../dto/login.dto';
 import { RegisterDto } from '../dto/register.dto';
 import { AccessTokenGuard } from '../guards/access-token.guard';
+import { AuthThrottlerGuard } from '../guards/auth-throttler.guard';
+import { AuthIpThrottlerGuard } from '../guards/auth-ip-throttler.guard';
 import { CsrfGuard } from '../guards/csrf.guard';
 import { AuthCookieService } from '../services/auth-cookie.service';
 
@@ -46,7 +49,8 @@ export class AuthController {
   ) {}
 
   @Post('register')
-  @UseGuards(CsrfGuard)
+  @UseGuards(CsrfGuard, AuthIpThrottlerGuard)
+  @Throttle({ default: { limit: 5, ttl: minutes(15) } })
   async register(
     @Body() dto: RegisterDto,
     @Res({ passthrough: true }) response: Response,
@@ -72,7 +76,8 @@ export class AuthController {
 
   @Post('login')
   @HttpCode(HttpStatus.OK)
-  @UseGuards(CsrfGuard)
+  @UseGuards(CsrfGuard, AuthThrottlerGuard)
+  @Throttle({ default: { limit: 5, ttl: minutes(15) } })
   async login(
     @Body() dto: LoginDto,
     @Res({ passthrough: true }) response: Response,
@@ -91,7 +96,8 @@ export class AuthController {
 
   @Post('refresh')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @UseGuards(CsrfGuard)
+  @UseGuards(CsrfGuard, AuthIpThrottlerGuard)
+  @Throttle({ default: { limit: 30, ttl: minutes(1) } })
   async refresh(
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,

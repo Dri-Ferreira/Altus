@@ -21,6 +21,8 @@ import { RefreshSessionService } from '../../../application/services/refresh-ses
 import { ValidateAccessTokenService } from '../../../application/services/validate-access-token.service';
 import { Session } from '../../../domain/entities/session.entity';
 import { AccessTokenGuard } from '../guards/access-token.guard';
+import { AuthThrottlerGuard } from '../guards/auth-throttler.guard';
+import { AuthIpThrottlerGuard } from '../guards/auth-ip-throttler.guard';
 import { CsrfGuard } from '../guards/csrf.guard';
 import { AuthCookieService } from '../services/auth-cookie.service';
 import { AuthController } from './auth.controller';
@@ -86,7 +88,12 @@ describe('AuthController', () => {
           useValue: { execute: jest.fn() },
         },
       ],
-    }).compile();
+    })
+      .overrideGuard(AuthThrottlerGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(AuthIpThrottlerGuard)
+      .useValue({ canActivate: () => true })
+      .compile();
     controller = module.get(AuthController);
   });
 
@@ -255,7 +262,10 @@ describe('AuthController', () => {
       expect(
         // eslint-disable-next-line @typescript-eslint/unbound-method -- Inspect metadata without invoking the method.
         Reflect.getMetadata(GUARDS_METADATA, AuthController.prototype[method]),
-      ).toEqual([CsrfGuard]);
+      ).toEqual([
+        CsrfGuard,
+        method === 'login' ? AuthThrottlerGuard : AuthIpThrottlerGuard,
+      ]);
     }
     for (const method of ['logout', 'logoutAll'] as const) {
       expect(

@@ -597,11 +597,18 @@ Ela deverá ser:
 
 # 36. Estratégia Web de sessão
 
-Direção preferida para Web:
+A implementação HTTP Web utiliza sessões stateful persistidas no PostgreSQL e credenciais opacas, centralmente revogáveis, conforme a direção do ADR 0006.
 
-> credencial de sessão/refresh em cookie HttpOnly seguro.
+- `altus_access`: cookie `HttpOnly`, `Path=/api/v1`;
+- `altus_refresh`: cookie `HttpOnly`, `Path=/api/v1/auth/refresh`;
+- ambos são host-only (sem `Domain`), com `SameSite=Lax` e `Secure` em produção;
+- no ambiente HTTP local de teste, `AUTH_COOKIE_SECURE=false`;
+- tokens são transportados por cookies, não pelo body de login/cadastro, e não são armazenados em `localStorage`;
+- refresh rotaciona ambas as credenciais na mesma Session, invalidando imediatamente o access anterior;
+- reuse de refresh consumido revoga a Session inteira;
+- logout revoga a Session e remove ambos os cookies nos respectivos paths; logout-all revoga todas as sessões do usuário, incluindo a atual, sem afetar outros usuários.
 
-A estratégia exata entre sessão stateful, access token e refresh token deverá ser definida em ADR.
+O transporte de autenticação Mobile será definido posteriormente sobre a mesma Application.
 
 ---
 
@@ -633,7 +640,7 @@ e serem enviados somente por HTTPS.
 
 # 39. SameSite
 
-Cookies deverão possuir política `SameSite` apropriada.
+Os cookies de autenticação Web utilizam `SameSite=Lax`.
 
 A escolha entre:
 
@@ -793,31 +800,21 @@ Novo refresh
 Refresh antigo invalidado
 ```
 
-Reutilização suspeita poderá disparar revogação da cadeia/sessão.
+Na implementação atual, reutilização de refresh consumido revoga a Session inteira.
 
 ---
 
 # 54. Token Storage no Web
 
-Tokens sensíveis de longa duração não deverão ser colocados em `localStorage` como padrão.
-
-A arquitetura preferirá proteção via cookie HttpOnly quando compatível.
+Tokens de autenticação Web não são armazenados em `localStorage`; access e refresh são transportados por cookies `HttpOnly`.
 
 ---
 
 # 55. CSRF
 
-Se cookies forem utilizados para autenticação, CSRF deverá ser tratado explicitamente.
+A implementação HTTP de autenticação exige `X-Altus-CSRF: 1` nas operações POST, antes dos demais guards e da execução do caso de uso. Header ausente ou incorreto retorna `403`.
 
-Possíveis controles:
-
-- SameSite;
-- synchronizer token;
-- cookie-to-header/double-submit apropriado;
-- Fetch Metadata;
-- validação de Origin/Referer em operações relevantes.
-
-A escolha deverá ser formalizada no ADR Web Authentication.
+A proteção combina esse header customizado, CORS com allowlist de origins exatas e cookies `SameSite=Lax`. O header exige preflight no browser para requests cross-origin; não é um token secreto nem um mecanismo double-submit.
 
 ---
 
@@ -1535,6 +1532,14 @@ AI
 ```
 
 Não necessariamente com os mesmos limites.
+
+Na autenticação HTTP atual, os limites são:
+
+- login: 5 tentativas por 15 minutos por e-mail normalizado + IP;
+- register: 5 tentativas por 15 minutos por IP;
+- refresh: 30 tentativas por minuto por IP.
+
+O storage de throttling atual é em memória por instância. O excesso retorna `429` genérico.
 
 ---
 
@@ -3318,10 +3323,8 @@ Este documento deverá ser revisado quando:
 
 Ainda precisam de decisão formal:
 
-- sessão stateful versus JWT;
-- duração de access/refresh;
-- armazenamento de sessões;
-- CSRF pattern definitivo;
+- revisão futura dos lifetimes e da estratégia de sessões, atualmente stateful no PostgreSQL;
+- transporte de autenticação Mobile sobre a mesma Application;
 - password hash parameters;
 - pepper;
 - MFA inicial;

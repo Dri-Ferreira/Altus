@@ -1,11 +1,8 @@
-import { type INestApplication, ValidationPipe } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
-import { Test } from '@nestjs/testing';
-import cookieParser from 'cookie-parser';
+import { type INestApplication } from '@nestjs/common';
 import type { Server } from 'node:http';
 import request from 'supertest';
 import { PrismaService } from '../../../src/infrastructure/database/prisma/prisma.service';
-import { AuthenticationModule } from '../../../src/modules/platform/authentication/authentication.module';
+import { createAuthHttpApplication } from './auth-http.helpers';
 import { CreateSessionService } from '../../../src/modules/platform/authentication/application/services/create-session.service';
 import { RegisterUserService } from '../../../src/modules/platform/users/application/services/register-user.service';
 import {
@@ -83,35 +80,9 @@ describe('Authentication HTTP integration', () => {
   beforeEach(async () => {
     await cleanupTestDatabase(prismaService);
 
-    const module = await Test.createTestingModule({
-      imports: [
-        ConfigModule.forRoot({
-          isGlobal: true,
-          ignoreEnvFile: true,
-          skipProcessEnv: true,
-          load: [() => ({ AUTH_COOKIE_SECURE: 'false' })],
-        }),
-        AuthenticationModule,
-      ],
-    })
-      .overrideProvider(PrismaService)
-      .useValue(prismaService)
-      .compile();
-
-    createSessionService = module.get(CreateSessionService);
-    registerUserService = module.get(RegisterUserService);
-    app = module.createNestApplication();
-    app.use(cookieParser());
-    app.useGlobalPipes(
-      new ValidationPipe({
-        whitelist: true,
-        forbidNonWhitelisted: true,
-        transform: true,
-      }),
-    );
-    app.setGlobalPrefix('api/v1');
-    app.enableCors({ credentials: true, origin: ['http://localhost:5173'] });
-    await app.init();
+    app = await createAuthHttpApplication(prismaService);
+    createSessionService = app.get(CreateSessionService);
+    registerUserService = app.get(RegisterUserService);
   });
 
   afterEach(async () => {

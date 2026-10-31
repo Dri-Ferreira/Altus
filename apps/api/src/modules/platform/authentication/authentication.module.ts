@@ -62,6 +62,7 @@ import { AuthCookieService } from './presentation/http/services/auth-cookie.serv
     },
   ],
   exports: [
+    AccessTokenGuard,
     AuthenticateUserService,
     RefreshSessionService,
     ValidateAccessTokenService,

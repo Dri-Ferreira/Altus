@@ -7,11 +7,13 @@ import { PrismaWorkspaceMembershipRepository } from './infrastructure/repositori
 import { WorkspaceRepository } from './domain/repositories/workspace.repository';
 import { PrismaWorkspaceRepository } from './infrastructure/repositories/prisma-workspace.repository';
 import { WorkspaceAccessGuard } from './presentation/http/guards/workspace-access.guard';
+import { WorkspaceRoleGuard } from './presentation/http/guards/workspace-role.guard';
 
 @Module({
   imports: [DatabaseModule],
   providers: [
     WorkspaceAccessGuard,
+    WorkspaceRoleGuard,
     CreateWorkspaceService,
     ResolveWorkspaceAccessService,
     {
@@ -27,6 +29,7 @@ import { WorkspaceAccessGuard } from './presentation/http/guards/workspace-acces
     CreateWorkspaceService,
     ResolveWorkspaceAccessService,
     WorkspaceAccessGuard,
+    WorkspaceRoleGuard,
   ],
 })
 export class WorkspacesModule {}
